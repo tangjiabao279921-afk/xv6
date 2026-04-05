@@ -101,6 +101,7 @@ extern uint64 sys_unlink(void);
 extern uint64 sys_link(void);
 extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
+extern uint64 sys_interpose(void);
 
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
@@ -126,6 +127,7 @@ static uint64 (*syscalls[])(void) = {
 [SYS_link]    sys_link,
 [SYS_mkdir]   sys_mkdir,
 [SYS_close]   sys_close,
+[SYS_interpose]  sys_interpose,
 };
 
 void
@@ -134,11 +136,31 @@ syscall(void)
   int num;
   struct proc *p = myproc();
 
+//******* */
   num = p->trapframe->a7;
+//******* */
+uint64 mask = p->sandbox_mask;
+if(mask&(1<<num)){ 
+  int allow=0;//default not let you go
+  if (num == SYS_open || num == SYS_exec){//only the two can enter
+      char path_buf[MAXPATH];//store the path 
+      argstr(0,path_buf,MAXPATH);//requrie the path which you input
+      if(strncmp(path_buf,p->allowed_path,MAXPATH)==0){//compare the path with the safe path
+        allow =1;//you can enter
+      }
+  }
+  if (!allow) {
+      p->trapframe->a0 = -1;//false return -1
+      return;
+    }
+}
+
   if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
     // Use num to lookup the system call function for num, call it,
     // and store its return value in p->trapframe->a0
-    p->trapframe->a0 = syscalls[num]();
+   
+   p->trapframe->a0 = syscalls[num]();
+
   } else {
     printf("%d %s: unknown sys call %d\n",
             p->pid, p->name, num);

@@ -5,6 +5,7 @@
 #include "memlayout.h"
 #include "spinlock.h"
 #include "proc.h"
+#include "syscall.h"
 
 uint64
 sys_exit(void)
@@ -90,4 +91,16 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+uint64
+sys_interpose(void){
+    int mask;
+    char path_buf[MAXPATH]; 
+    argint(0, &mask);
+    argstr(1, path_buf, MAXPATH);
+    argint(0,&mask);
+    struct proc* p =myproc();
+    p->sandbox_mask = mask;
+    strncpy(p->allowed_path, path_buf, MAXPATH);
+    return 0;
 }

@@ -295,7 +295,8 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
-
+  np->sandbox_mask = p->sandbox_mask;
+  strncpy(np->allowed_path, p->allowed_path, MAXPATH);
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
 
