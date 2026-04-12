@@ -22,12 +22,36 @@ struct {
   struct spinlock lock;
   struct run *freelist;
 } kmem;
+// 【新增】2MB 大页专属篮子
+struct {
+  struct spinlock lock;
+  struct run *freelist;
+} super_kmem;
+void
+super_freerange(void *pa_start, void *pa_end)
+{
+  char *p;
+  p = (char*)SUPERPGROUNDUP((uint64)pa_start);
+  for(; p + SUPERPGSIZE <= (char*)pa_end; p += SUPERPGSIZE)
+    superfree(p);
+}
 
+//*********************************************************** */
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
-  freerange(end, (void*)PHYSTOP);
+  initlock(&super_kmem.lock, "super_kmem"); // 【新增】初始化大页锁
+
+  // 定义大页区域的起始地址：从顶部往下退 16MB
+  // 16MB = 16 * 1024 * 1024 bytes
+  void *super_start = (void*)((uint64)PHYSTOP - 16 * 1024 * 1024);
+
+  // 1. 把 end 到 super_start 的部分，切成 4KB 给普通篮子
+  freerange(end, super_start);
+
+  // 2. 把 super_start 到 PHYSTOP 的部分，切成 2MB 给大页篮子
+  super_freerange(super_start, (void*)PHYSTOP);
 }
 
 void
@@ -38,6 +62,8 @@ freerange(void *pa_start, void *pa_end)
   for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
     kfree(p);
 }
+//belike 
+
 
 // Free the page of physical memory pointed at by pa,
 // which normally should have been returned by a
@@ -79,4 +105,39 @@ kalloc(void)
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
+}
+
+
+void *
+superalloc(void)
+{
+  struct run *r;
+
+  acquire(&super_kmem.lock);     // 修改这里
+  r = super_kmem.freelist;       // 修改这里
+  if(r)
+    super_kmem.freelist = r->next; // 修改这里
+  release(&super_kmem.lock);     // 修改这里
+
+  if(r)
+    memset((char*)r, 5, SUPERPGSIZE); 
+  return (void*)r;
+}
+
+void
+superfree(void *pa)
+{
+  struct run *r;
+
+  if(((uint64)pa % SUPERPGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
+    panic("superfree"); // 改个名字方便报错时认出来
+
+  memset(pa, 1, SUPERPGSIZE);
+
+  r = (struct run*)pa;
+
+  acquire(&super_kmem.lock);     // 修改这里
+  r->next = super_kmem.freelist; // 修改这里
+  super_kmem.freelist = r;       // 修改这里
+  release(&super_kmem.lock);     // 修改这里
 }
