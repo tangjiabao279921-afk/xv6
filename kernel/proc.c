@@ -139,6 +139,16 @@ found:
     release(&p->lock);
     return 0;
   }
+  //********************************** */
+  if((p->alarm_save_tf = (struct trapframe*)kalloc())==0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+  p->alarm_interval=0;
+  p->alarm_handler=0;
+  p->alarm_running=0;
+  p->ticks_passed=0;
 
   // Set up new context to start executing at forkret,
   // which returns to user space.
@@ -160,6 +170,8 @@ freeproc(struct proc *p)
   p->trapframe = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
+  if(p->alarm_save_tf)kfree((void *)p->alarm_save_tf);
+  p->alarm_save_tf=0;
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;

@@ -8,6 +8,14 @@ r_mhartid()
   asm volatile("csrr %0, mhartid" : "=r" (x) );
   return x;
 }
+// 读取当前的帧指针 (Frame Pointer)
+static inline uint64
+r_fp()
+{
+  uint64 x;
+  asm volatile("mv %0, s0" : "=r" (x) );
+  return x;
+}
 
 // Machine Status Register, mstatus
 

@@ -53,7 +53,7 @@ sys_sleep(void)
 {
   int n;
   uint ticks0;
-
+  backtrace();
   argint(0, &n);
   if(n < 0)
     n = 0;
@@ -90,4 +90,33 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+uint64
+sys_sigalarm(void){
+  int n;
+  uint64 handler;
+  argint(0,&n); 
+  argaddr(1,&handler);
+  struct proc * p=myproc();
+  p->alarm_interval=n;
+  p->alarm_handler=(void(*)())handler;
+  p->ticks_passed=0;
+  return 0;
+  
+
+}
+uint64
+sys_sigreturn(void)
+{
+  struct proc *p = myproc();
+  
+  // 【核心操作】：把备份的 trapframe 覆盖回去
+  // 这样用户程序被打断时的所有寄存器 (包括 pc) 都恢复了
+  *p->trapframe = *p->alarm_save_tf;
+  
+  p->alarm_running = 0; // 闹钟运行结束，解除标志
+  
+  // 注意：这里返回的其实是恢复后的 a0 寄存器的值
+  // 因为在 C 语言中，函数的返回值是存放在 a0 里的
+  return p->trapframe->a0; 
 }
