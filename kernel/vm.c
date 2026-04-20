@@ -315,7 +315,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
+  // char *mem; // 这个变量也不需要了，可以删掉或注释掉
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -324,13 +324,28 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       panic("uvmcopy: page not present");
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
+
+    //********************************** */
+    if(flags &  PTE_W){
+      flags =(flags & ~PTE_W) | PTE_COW;
+      *pte =PA2PTE(pa)| flags;
     }
+    if(mappages(new ,i,PGSIZE,pa,flags)!=0)goto err;
+    incref(pa);
+    //************************************ */
+
+    // ----------------------------------------------------
+    // 注意看！下面这段旧的 xv6 代码必须被彻彻底底地删掉！
+    // 因为 COW fork 阶段我们只共享物理页，不分配新页！
+    //
+    // if((mem = kalloc()) == 0)
+    //   goto err;
+    // memmove(mem, (char*)pa, PGSIZE);
+    // if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
+    //   kfree(mem);
+    //   goto err;
+    // }
+    // ----------------------------------------------------
   }
   return 0;
 
@@ -448,4 +463,19 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+uint64 cow_alloc(pagetable_t pagetable ,uint64 va){
+  if(va >= MAXVA)return 0;
+  pte_t *pte =walk(pagetable,va,0);
+  if((*pte & PTE_COW)== 0)return 0;
+  uint64 pa =PTE2PA (*pte);
+  char *men =kalloc();
+  if(men ==0)return 0;
+  memmove(men,(char *)pa,PGSIZE);
+  uint flags =PTE_FLAGS(*pte);
+  flags = (flags & ~PTE_COW) | PTE_W;
+  *pte = PA2PTE(men) | flags;
+  
+  kfree((void *)pa);
+  return (uint64)men;
 }

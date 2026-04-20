@@ -17,6 +17,12 @@ extern char end[]; // first address after kernel.
 struct run {
   struct run *next;
 };
+//************************************* */
+struct {
+  struct spinlock lock;
+  int count[PHYSTOP / PGSIZE ];
+}ref;
+//************************************* */
 
 struct {
   struct spinlock lock;
@@ -25,7 +31,7 @@ struct {
 
 void
 kinit()
-{
+{ initlock(&ref.lock,"ref");//initialization
   initlock(&kmem.lock, "kmem");
   freerange(end, (void*)PHYSTOP);
 }
@@ -50,6 +56,20 @@ kfree(void *pa)
 
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
+
+
+//************************************************** */
+int pn =(uint64) pa / PGSIZE;
+acquire(&ref.lock);
+int c= ref.count[pn];
+if(c>0){
+  ref.count[pn]--;
+  c= ref.count[pn];
+}
+release(&ref.lock);
+if(c>0)return ;
+//*************************************************** */
+
 
   // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
@@ -76,7 +96,21 @@ kalloc(void)
     kmem.freelist = r->next;
   release(&kmem.lock);
 
-  if(r)
+  if(r){
     memset((char*)r, 5, PGSIZE); // fill with junk
+        //************************************* */
+    int pn =(uint64)r / PGSIZE;
+    acquire(&ref.lock);
+    ref.count[pn]=1;
+    release(&ref.lock);
+    //************************************** */
+  }
   return (void*)r;
+}
+void incref(uint64 pa){
+  acquire(&ref.lock);
+  int pn=pa/ PGSIZE;
+  if(ref.count[pn] < 1)panic("incref");
+  ref.count[pn]++;
+  release(&ref.lock);
 }
