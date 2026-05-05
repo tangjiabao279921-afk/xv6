@@ -134,7 +134,7 @@ found:
     return 0;
   }
 
-
+//************************************************* */
   if((p->usyscall = (struct usyscall *)kalloc()) == 0){
   freeproc(p);
   release(&p->lock);

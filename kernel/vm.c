@@ -7,7 +7,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
-
+#define SUPERPGSIZE 0x200000 // 2MB
+// 向下/向上 2MB 对齐的宏
+#define SUPERPGROUNDDOWN(a) (((a)) & ~(SUPERPGSIZE-1))
+#define SUPERPGROUNDUP(a)  ((((a))+SUPERPGSIZE-1) & ~(SUPERPGSIZE-1))
 /*
  * the kernel's page table.
  */
@@ -199,7 +202,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
 
-  // ⚠️ 注意：这里的 for 循环也去掉了 a += PGSIZE
+  // 注意：这里的 for 循环也去掉了 a += PGSIZE
   for(a = va; a < va + npages*PGSIZE; ){
     
     // ====== 【新增】亲自检查大页，保护原版 walk 函数 ======
@@ -305,7 +308,7 @@ map_superpage(pagetable_t pagetable, uint64 va, uint64 pa, int perm)
   if(*pte_l1 & PTE_V)
     panic("map_superpage: remap");
 
-  // 5. 【魔法发生的地方】把 2MB 物理地址写进 L1，盖上权限章(perm)，并加上有效章(PTE_V)
+  // 5. 把 2MB 物理地址写进 L1，盖上权限章(perm)，并加上有效章(PTE_V)
   // 因为带有读/写/执行权限，CPU 会把它当成大页的“叶子”节点
   *pte_l1 = PA2PTE(pa) | perm | PTE_V;
 
@@ -323,7 +326,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz , int x)
 
   oldsz = PGROUNDUP(oldsz);
   
-  // ⚠️ 注意：这里的 for 循环把原版最后的 a += PGSIZE 删掉了！
+  // 注意：这里的 for 循环把原版最后的 a += PGSIZE 删掉了！
   // 因为我们要在循环内部决定是跳过 4KB 还是跳过 2MB
   for(a = oldsz; a < newsz; ){ 
 
@@ -347,7 +350,6 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz , int x)
       }
     }
     // ====== 大页逻辑结束 ======
-
     // ====== 保留原版的普通 4KB 分配逻辑 ======
     mem = kalloc();
     if(mem == 0){

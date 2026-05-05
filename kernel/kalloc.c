@@ -1,7 +1,10 @@
 // Physical memory allocator, for user processes,
 // kernel stacks, page-table pages,
 // and pipe buffers. Allocates whole 4096-byte pages.
-
+#define SUPERPGSIZE 0x200000 // 2MB
+// 向下/向上 2MB 对齐的宏
+#define SUPERPGROUNDDOWN(a) (((a)) & ~(SUPERPGSIZE-1))
+#define SUPERPGROUNDUP(a)  ((((a))+SUPERPGSIZE-1) & ~(SUPERPGSIZE-1))
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
@@ -113,11 +116,11 @@ superalloc(void)
 {
   struct run *r;
 
-  acquire(&super_kmem.lock);     // 修改这里
-  r = super_kmem.freelist;       // 修改这里
+  acquire(&super_kmem.lock);     // 修
+  r = super_kmem.freelist;       // 修
   if(r)
-    super_kmem.freelist = r->next; // 修改这里
-  release(&super_kmem.lock);     // 修改这里
+    super_kmem.freelist = r->next; //x
+  release(&super_kmem.lock);     // x
 
   if(r)
     memset((char*)r, 5, SUPERPGSIZE); 
@@ -136,8 +139,8 @@ superfree(void *pa)
 
   r = (struct run*)pa;
 
-  acquire(&super_kmem.lock);     // 修改这里
-  r->next = super_kmem.freelist; // 修改这里
-  super_kmem.freelist = r;       // 修改这里
-  release(&super_kmem.lock);     // 修改这里
+  acquire(&super_kmem.lock);     // 修
+  r->next = super_kmem.freelist; // x
+  super_kmem.freelist = r;       // x
+  release(&super_kmem.lock);     // x
 }
