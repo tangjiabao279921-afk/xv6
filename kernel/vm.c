@@ -334,18 +334,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     incref(pa);
     //************************************ */
 
-    // ----------------------------------------------------
-    // 注意看！下面这段旧的 xv6 代码必须被彻彻底底地删掉！
-    // 因为 COW fork 阶段我们只共享物理页，不分配新页！
-    //
-    // if((mem = kalloc()) == 0)
-    //   goto err;
-    // memmove(mem, (char*)pa, PGSIZE);
-    // if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-    //   kfree(mem);
-    //   goto err;
-    // }
-    // ----------------------------------------------------
   }
   return 0;
 
