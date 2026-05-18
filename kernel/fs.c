@@ -379,44 +379,62 @@ iunlockput(struct inode *ip)
 // Return the disk block address of the nth block in inode ip.
 // If there is no such block, bmap allocates one.
 // returns 0 if out of disk space.
+// 在 kernel/fs.c 中
 static uint
 bmap(struct inode *ip, uint bn)
-{
-  uint addr, *a;
+{ uint addr, *a;
   struct buf *bp;
-
+  // 1. 处理直接块 (这部分 xv6 原本就有，只需注意 NDIRECT 现在是 11 了)
   if(bn < NDIRECT){
     if((addr = ip->addrs[bn]) == 0){
-      addr = balloc(ip->dev);
-      if(addr == 0)
-        return 0;
-      ip->addrs[bn] = addr;
+      ip->addrs[bn] = addr = balloc(ip->dev);
     }
     return addr;
   }
   bn -= NDIRECT;
-
+  // 2. 处理一级间接块 (这部分 xv6 也有，直接照抄)
   if(bn < NINDIRECT){
     // Load indirect block, allocating if necessary.
     if((addr = ip->addrs[NDIRECT]) == 0){
-      addr = balloc(ip->dev);
-      if(addr == 0)
-        return 0;
-      ip->addrs[NDIRECT] = addr;
+      ip->addrs[NDIRECT] = addr = balloc(ip->dev);
     }
     bp = bread(ip->dev, addr);
     a = (uint*)bp->data;
     if((addr = a[bn]) == 0){
-      addr = balloc(ip->dev);
-      if(addr){
-        a[bn] = addr;
-        log_write(bp);
-      }
+      a[bn] = addr = balloc(ip->dev);
+      log_write(bp);
     }
     brelse(bp);
     return addr;
   }
-
+  bn -= NINDIRECT;
+  // 3. 【你需要新增的代码】处理二级间接块
+  if(bn < NDOUBLY){
+    // 第 1 步：读取或分配二级间接块的主索引表 (addrs[11+1])
+    if((addr = ip->addrs[NDIRECT+1]) == 0){
+      ip->addrs[NDIRECT+1] = addr = balloc(ip->dev);
+    }
+    bp = bread(ip->dev, addr);    // 读入二级间接块
+    a = (uint*)bp->data;          // 此时 a 里面存的是 256 个一级间接块的地址
+    // 计算当前逻辑块在哪个一级间接块里，以及在该一级间接块里的偏移
+    uint idx1 = bn / NINDIRECT;   // 商：找对应的一级间接块指针
+    uint idx2 = bn % NINDIRECT;   // 余数：找最终的数据块指针
+    // 第 2 步：读取或分配对应的一级间接块
+    if((addr = a[idx1]) == 0){
+      a[idx1] = addr = balloc(ip->dev);
+      log_write(bp);              // 修改了二级间接块的内容，需要 log_write
+    }
+    brelse(bp);                   // 【关键】用完二级间接块了，立刻释放掉！
+    // 第 3 步：读取或分配最终的数据块
+    bp = bread(ip->dev, addr);    // 读入刚刚拿到的一级间接块
+    a = (uint*)bp->data;          // 此时 a 里面存的是 256 个数据块的地址
+    if((addr = a[idx2]) == 0){
+      a[idx2] = addr = balloc(ip->dev);
+      log_write(bp);              // 修改了一级间接块的内容，需要 log_write
+    }
+    brelse(bp);                   // 【关键】用完一级间接块了，立刻释放掉！
+    return addr;                  // 返回最终分配的物理数据块号
+  }
   panic("bmap: out of range");
 }
 
@@ -425,17 +443,17 @@ bmap(struct inode *ip, uint bn)
 void
 itrunc(struct inode *ip)
 {
-  int i, j;
-  struct buf *bp;
-  uint *a;
-
+  int i, j, k;
+  struct buf *bp, *bp2;
+  uint *a, *a2;
+  // 1. 释放直接块 (xv6 原有代码)
   for(i = 0; i < NDIRECT; i++){
     if(ip->addrs[i]){
       bfree(ip->dev, ip->addrs[i]);
       ip->addrs[i] = 0;
     }
   }
-
+  // 2. 释放一级间接块及其挂载的数据块 (xv6 原有代码)
   if(ip->addrs[NDIRECT]){
     bp = bread(ip->dev, ip->addrs[NDIRECT]);
     a = (uint*)bp->data;
@@ -447,7 +465,29 @@ itrunc(struct inode *ip)
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
   }
+  // 3. 【你需要新增的代码】释放二级间接块、其下的一级间接块、以及最底层的数据块
+  if(ip->addrs[NDIRECT+1]){
+    bp = bread(ip->dev, ip->addrs[NDIRECT+1]); // 读出二级间接块
+    a = (uint*)bp->data;
 
+    for(j = 0; j < NINDIRECT; j++){            // 遍历里面的每一个一级间接块指针
+      if(a[j]){
+        bp2 = bread(ip->dev, a[j]);            // 读出这个一级间接块
+        a2 = (uint*)bp2->data;
+        
+        for(k = 0; k < NINDIRECT; k++){        // 遍历一级间接块里的数据块指针
+          if(a2[k]){
+            bfree(ip->dev, a2[k]);             // 释放最底层的数据块
+          }
+        }
+        brelse(bp2);                           // 释放一级间接块的 buffer
+        bfree(ip->dev, a[j]);                  // 释放这个一级间接块本身占用的物理块
+      }
+    }
+    brelse(bp);                                // 释放二级间接块的 buffer
+    bfree(ip->dev, ip->addrs[NDIRECT+1]);      // 释放二级间接块本身占用的物理块
+    ip->addrs[NDIRECT+1] = 0;                  // 指针清零
+  }
   ip->size = 0;
   iupdate(ip);
 }

@@ -334,7 +334,40 @@ sys_open(void)
       return -1;
     }
   }
+//************************************************************************/
+int depth = 0;
+  // 只有当文件类型是软链接，并且 flags 中没有 O_NOFOLLOW 时，才进行追踪
+  while(ip->type == T_SYMLINK && !(omode & O_NOFOLLOW)) {
+    // 1. 深度检测，防止成环 (比如 a -> b, b -> a)
+    if(depth >= 10) {
+      iunlockput(ip);
+      end_op();
+      return -1;
+    }
+    depth++;
 
+    char target[MAXPATH];
+    
+    // 2. 读取当前软链接 inode 中存储的目标路径
+    if(readi(ip, 0, (uint64)target, 0, MAXPATH) < 0) {
+      iunlockput(ip);
+      end_op();
+      return -1;
+    }
+    
+    // 3.核心锁操作：我们已经读到了下一站的路径，当前这个 inode 没用了，赶紧解锁释放它
+    iunlockput(ip);
+    
+    // 4. 根据读到的目标路径，重新去寻找下一个 inode
+    if((ip = namei(target)) == 0) {
+      // 找不到目标文件，直接返回失败
+      end_op();
+      return -1;
+    }
+    
+    // 5. 找到了新的 inode，立刻上锁，准备进入下一轮 while 循环的检查
+    ilock(ip);
+  }
   if(ip->type == T_DEVICE && (ip->major < 0 || ip->major >= NDEV)){
     iunlockput(ip);
     end_op();
@@ -501,5 +534,41 @@ sys_pipe(void)
     fileclose(wf);
     return -1;
   }
+  return 0;
+}
+uint64
+sys_symlink(void)
+{
+  char target[MAXPATH], path[MAXPATH];
+  struct inode *ip;
+
+  // 1. 从用户空间获取两个字符串参数：target 和 path
+  if(argstr(0, target, MAXPATH) < 0 || argstr(1, path, MAXPATH) < 0)
+    return -1;
+
+  // 2. 开启文件系统事务
+  begin_op();
+
+  // 3. 在 path 处创建一个类型为 T_SYMLINK 的 inode
+  // create 函数内部会自动帮我们分配 inode 并将其上锁 (ilock)
+  if((ip = create(path, T_SYMLINK, 0, 0)) == 0){
+    end_op();
+    return -1;
+  }
+
+  // 4. 将 target 路径字符串写入这个新创建的 inode 的数据块中
+  // writei 参数：ip, user_src(0表示来自内核态), src, offset, n
+  // 我们写入 MAXPATH 长度，确保字符串结束符 '\0' 也被存入
+  if(writei(ip, 0, (uint64)target, 0, MAXPATH) < MAXPATH) {
+    // 写入失败的处理：解锁并释放 inode
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  // 5. 成功后，解锁并释放 inode，提交事务
+  iunlockput(ip);
+  end_op();
+  
   return 0;
 }
