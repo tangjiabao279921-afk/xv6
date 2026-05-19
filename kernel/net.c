@@ -10,6 +10,21 @@
 #include "file.h"
 #include "net.h"
 
+#define MAX_UDP_PORTS 16
+#define MAX_QUEUE 16
+
+struct udp_sock {
+  struct spinlock lock;
+  uint16 port;                  // 绑定的目标端口，0表示未绑定
+  char *bufs[MAX_QUEUE];        // 存储到达此端口的数据包指针队列
+  int head;                     // 队列头（读取位置）
+  int tail;                     // 队列尾（写入位置）
+  int count;                    // 队列中当前的数据包数量
+}; // 修复了这里丢失的分号
+
+struct udp_sock sockets[MAX_UDP_PORTS];
+struct spinlock sockets_lock;   // 保护 sockets 数组本身的锁
+
 // xv6's ethernet and IP addresses
 static uint8 local_mac[ETHADDR_LEN] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
@@ -23,8 +38,17 @@ void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+  
+  // 初始化 sockets 相关锁和状态
+  initlock(&sockets_lock, "sockets_lock");
+  for (int i = 0; i < MAX_UDP_PORTS; i++) {
+    initlock(&sockets[i].lock, "udp_sock_lock");
+    sockets[i].port = 0;
+    sockets[i].head = 0;
+    sockets[i].tail = 0;
+    sockets[i].count = 0;
+  }
 }
-
 
 //
 // bind(int port)
@@ -34,10 +58,21 @@ netinit(void)
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
+  int port;
+  argint(0, &port);
 
+  acquire(&sockets_lock);
+  for (int i = 0; i < MAX_UDP_PORTS; i++) {
+    if (sockets[i].port == 0) {
+      sockets[i].port = port;
+      sockets[i].head = 0;
+      sockets[i].tail = 0;
+      sockets[i].count = 0;
+      release(&sockets_lock);
+      return 0;
+    }
+  }
+  release(&sockets_lock);
   return -1;
 }
 
@@ -49,10 +84,25 @@ sys_bind(void)
 uint64
 sys_unbind(void)
 {
-  //
-  // Optional: Your code here.
-  //
+  int port;
+  argint(0, &port);
 
+  acquire(&sockets_lock);
+  for (int i = 0; i < MAX_UDP_PORTS; i++) {
+    if (sockets[i].port == port) {
+      acquire(&sockets[i].lock);
+      sockets[i].port = 0;
+      while (sockets[i].count > 0) {
+        kfree(sockets[i].bufs[sockets[i].head]);
+        sockets[i].head = (sockets[i].head + 1) % MAX_QUEUE;
+        sockets[i].count--;
+      }
+      release(&sockets[i].lock);
+      release(&sockets_lock);
+      return 0;
+    }
+  }
+  release(&sockets_lock);
   return 0;
 }
 
@@ -74,10 +124,66 @@ sys_unbind(void)
 uint64
 sys_recv(void)
 {
-  //
-  // Your code here.
-  //
-  return -1;
+  int dport, maxlen;
+  uint64 src_addr, sport_addr, buf_addr;
+
+  // 直接按顺序获取 5 个参数，去掉 if (<0) 的判断
+  argint(0, &dport);
+  argaddr(1, &src_addr);
+  argaddr(2, &sport_addr);
+  argaddr(3, &buf_addr);
+  argint(4, &maxlen);
+
+  acquire(&sockets_lock);
+  struct udp_sock *sock = 0;
+  for (int i = 0; i < MAX_UDP_PORTS; i++) {
+    if (sockets[i].port == dport) {
+      sock = &sockets[i];
+      break;
+    }
+  }
+  release(&sockets_lock);
+
+  if (!sock) return -1;
+
+  acquire(&sock->lock);
+  while (sock->count == 0) {
+    sleep(sock, &sock->lock);
+  }
+
+  char *buf = sock->bufs[sock->head];
+  sock->head = (sock->head + 1) % MAX_QUEUE;
+  sock->count--;
+  release(&sock->lock);
+
+  struct ip *iphdr = (struct ip *)(buf + sizeof(struct eth));
+  struct udp *udphdr = (struct udp *)(buf + sizeof(struct eth) + sizeof(struct ip));
+
+  uint32 src_ip = ntohl(iphdr->ip_src);
+  uint16 src_port = ntohs(udphdr->sport);
+  uint16 udp_len = ntohs(udphdr->ulen);
+  
+  int payload_len = udp_len - sizeof(struct udp);
+  int copy_len = payload_len < maxlen ? payload_len : maxlen;
+  char *payload = buf + sizeof(struct eth) + sizeof(struct ip) + sizeof(struct udp);
+
+  struct proc *p = myproc();
+  
+  if (copyout(p->pagetable, src_addr, (char *)&src_ip, sizeof(src_ip)) < 0) {
+    kfree(buf);
+    return -1;
+  }
+  if (copyout(p->pagetable, sport_addr, (char *)&src_port, sizeof(src_port)) < 0) {
+    kfree(buf);
+    return -1;
+  }
+  if (copyout(p->pagetable, buf_addr, payload, copy_len) < 0) {
+    kfree(buf);
+    return -1;
+  }
+
+  kfree(buf);
+  return copy_len;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -188,10 +294,43 @@ ip_rx(char *buf, int len)
     printf("ip_rx: received an IP packet\n");
   seen_ip = 1;
 
-  //
-  // Your code here.
-  //
+  struct ip *iphdr = (struct ip *)(buf + sizeof(struct eth));
   
+  if (iphdr->ip_p != IPPROTO_UDP) {
+    kfree(buf);
+    return;
+  }
+
+  struct udp *udphdr = (struct udp *)(buf + sizeof(struct eth) + sizeof(struct ip));
+  uint16 dport = ntohs(udphdr->dport);
+
+  acquire(&sockets_lock);
+  struct udp_sock *sock = 0;
+  for (int i = 0; i < MAX_UDP_PORTS; i++) {
+    if (sockets[i].port == dport) {
+      sock = &sockets[i];
+      break;
+    }
+  }
+
+  if (sock) {
+    acquire(&sock->lock);
+    release(&sockets_lock);
+
+    if (sock->count < MAX_QUEUE) {
+      sock->bufs[sock->tail] = buf;
+      sock->tail = (sock->tail + 1) % MAX_QUEUE;
+      sock->count++;
+      wakeup(sock);
+      release(&sock->lock);
+    } else {
+      release(&sock->lock);
+      kfree(buf); 
+    }
+  } else {
+    release(&sockets_lock);
+    kfree(buf);
+  }
 }
 
 //

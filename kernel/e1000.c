@@ -94,37 +94,73 @@ e1000_init(uint32 *xregs)
 int
 e1000_transmit(char *buf, int len)
 {
-  //
-  // Your code here.
-  //
-  // buf contains an ethernet frame; program it into
-  // the TX descriptor ring so that the e1000 sends it. Stash
-  // a pointer so that it can be freed after send completes.
-  //
-
-  
+  // 1. 获取锁
+  acquire(&e1000_lock);
+  // 2. 获取 TX 环的当前索引
+  uint32 idx = regs[E1000_TDT];
+  // 3. 检查队列是否已满 (DD位是否被设置)
+  if ((tx_ring[idx].status & E1000_TXD_STAT_DD) == 0) {
+    release(&e1000_lock);
+    return -1;
+  }
+  // 4. 如果这个位置之前发过包，释放之前分配的内存
+  if (tx_bufs[idx]) {
+    kfree(tx_bufs[idx]);
+  }
+  // 5. 填写 TX 描述符
+  tx_ring[idx].addr = (uint64)buf;     // 数据包物理地址
+  tx_ring[idx].length = len;           // 数据包长度
+  // 设置 EOP (包结束) 和 RS (报告状态，让网卡发完后把 DD 位置 1)
+  tx_ring[idx].cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS; 
+  // 6. 暂存这个包的指针，以便后续发送完毕后 kfree 释放
+  tx_bufs[idx] = buf;
+  // 7. 更新 TDT 寄存器，通知网卡发送
+  regs[E1000_TDT] = (idx + 1) % TX_RING_SIZE;
+  // 8. 释放锁
+  release(&e1000_lock);
   return 0;
 }
-
-static void
+void
 e1000_recv(void)
 {
-  //
-  // Your code here.
-  //
-  // Check for packets that have arrived from the e1000
-  // Create and deliver a buf for each packet (using net_rx()).
-  //
+  // 提示：一次中断可能会带来多个包，必须使用 while 循环处理
+  while (1) {
+    // 1. 获取下一个预期的 RX 环索引
+    uint32 idx = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
 
+    // 2. 检查是否有新包到达 (判断 DD 位)
+    if ((rx_ring[idx].status & E1000_RXD_STAT_DD) == 0) {
+      break; 
+    }
+
+    // 3. 提取收到的数据包指针和长度
+    char *buf = rx_bufs[idx];
+    int len = rx_ring[idx].length;
+
+    // 4. 将数据包交给上层网络协议栈
+    net_rx(buf, len);
+
+    // 5. 刚才的 buf 交出去了，现在必须分配一个新的空白内存页来填补
+    rx_bufs[idx] = kalloc();
+    if (!rx_bufs[idx]) {
+      panic("e1000_recv: kalloc failed");
+    }
+
+    // 6. 重置 RX 描述符，供网卡下次写入
+    rx_ring[idx].addr = (uint64)rx_bufs[idx];
+    rx_ring[idx].status = 0; // 必须清空状态位
+
+    // 7. 更新 RDT 寄存器
+    regs[E1000_RDT] = idx;
+  }
 }
-
 void
 e1000_intr(void)
 {
-  // tell the e1000 we've seen this interrupt;
-  // without this the e1000 won't raise any
-  // further interrupts.
-  regs[E1000_ICR] = 0xffffffff;
+  // 告诉 E1000 网卡我们已经看到了这个中断；
+  // 如果不清理这个标志位，网卡就不会再发出后续的中断了。
+  regs[E1000_ICR] = regs[E1000_ICR];
 
+  // 调用你刚才写好的接收函数，去提取数据包
   e1000_recv();
 }
