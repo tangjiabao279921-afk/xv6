@@ -503,3 +503,131 @@ sys_pipe(void)
   }
   return 0;
 }
+// kernel/sysfile.c
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int length, prot, flags, fd, offset;
+  struct file *f;
+
+  argaddr(0, &addr) ;
+  argint(1, &length) ;
+  argint(2, &prot) ;
+
+     argint(3, &flags) ;
+     argint(4, &fd) ;
+     argint(5, &offset) ;
+
+  if(fd < 0 || fd >= NOFILE || (f = myproc()->ofile[fd]) == 0)
+    return -1;
+
+  // 检查写权限要求：如果是共享映射且要求可写，文件本身必须以可写模式打开
+  if(!f->writable && (prot & PROT_WRITE) && (flags & MAP_SHARED))
+    return -1;
+
+  struct proc *p = myproc();
+  struct vma *v = 0;
+
+  // 寻找空闲的 VMA 槽
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid == 0){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0) return -1; // 没有空闲的 VMA
+
+  // 记录映射信息
+  v->valid = 1;
+  v->length = length;
+  v->prot = prot;
+  v->flags = flags;
+  v->f = f;
+  v->offset = offset;
+
+  // 向下分配虚拟地址空间
+  p->vma_sz -= length;
+  v->addr = p->vma_sz;
+
+  filedup(f); // 增加文件的引用计数
+
+  return v->addr;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr, length;
+  
+  // 直接获取参数
+  argaddr(0, &addr);
+  argaddr(1, &length);
+
+  struct proc *p = myproc();
+  struct vma *v = 0;
+
+  // 1. 找到对应的 VMA
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid && addr >= p->vmas[i].addr && addr < p->vmas[i].addr + p->vmas[i].length){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0) return -1;
+
+  // 计算页对齐的地址范围
+  uint64 a = PGROUNDDOWN(addr);
+  uint64 last = PGROUNDDOWN(addr + length - 1);
+
+  // 2. 核心写回逻辑 (先写回，后 unmap)
+  if(v->flags & MAP_SHARED){
+    for(uint64 cur = a; cur <= last; cur += PGSIZE){
+      pte_t *pte = walk(p->pagetable, cur, 0);
+      
+      // 如果页表有效且被修改过 (PTE_D)
+      if(pte != 0 && (*pte & PTE_V) && (*pte & PTE_D)){ 
+        uint64 file_offset = v->offset + (cur - v->addr);
+        int max = ((MAXOPBLOCKS-1-1-2) / 2) * BSIZE; 
+        int j = 0;
+        
+        // xv6 标准分块安全写入
+        while(j < PGSIZE){
+          int n1 = PGSIZE - j;
+          if(n1 > max) n1 = max;
+          
+          begin_op();
+          ilock(v->f->ip);
+          
+          // 使用 user_src=1，传入当前虚拟地址 cur + j
+          writei(v->f->ip, 1, cur + j, file_offset + j, n1); 
+          
+          iunlock(v->f->ip);
+          end_op();
+          
+          j += n1;
+        }
+      }
+    }
+  }
+
+  // 3. 解除页表映射并释放物理页
+  uvmunmap(p->pagetable, a, (last - a + PGSIZE) / PGSIZE, 1);
+
+  // 4. 更新 VMA 范围 (处理部分 unmap)
+  if(addr == v->addr){
+    v->addr += length;
+    v->offset += length;
+    v->length -= length;
+  } else {
+    v->length -= length;
+  }
+
+  // 5. 如果 VMA 全部释放，关闭文件并回收结构
+  if(v->length == 0){
+    fileclose(v->f);
+    v->valid = 0;
+  }
+
+  return 0;
+}

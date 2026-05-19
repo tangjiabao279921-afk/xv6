@@ -1,4 +1,6 @@
 // Saved registers for kernel context switches.
+
+#define NVMA 16
 struct context {
   uint64 ra;
   uint64 sp;
@@ -81,6 +83,16 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+struct file;
+struct vma {
+  int valid;
+  uint64 addr;
+  int length;
+  int prot;
+  int flags;
+  struct file *f;
+  int offset;
+};
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -104,4 +116,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  struct vma vmas[NVMA];
+  uint64 vma_sz;
 };
+

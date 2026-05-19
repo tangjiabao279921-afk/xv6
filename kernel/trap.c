@@ -5,7 +5,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
-
+#include "sleeplock.h"
+#include "fs.h"
+#include "file.h"
+#include "fcntl.h"
 struct spinlock tickslock;
 uint ticks;
 
@@ -52,7 +55,6 @@ usertrap(void)
   
   if(r_scause() == 8){
     // system call
-
     if(killed(p))
       exit(-1);
 
@@ -67,7 +69,52 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else {
+  } 
+  else if(r_scause() == 13 || r_scause() == 15){
+    uint64 va = r_stval();
+    struct vma *v = 0;
+    
+    // 检查发生缺页的地址是否在某个 VMA 范围内
+    for(int i = 0; i < NVMA; i++){
+      if(p->vmas[i].valid && va >= p->vmas[i].addr && va < p->vmas[i].addr + p->vmas[i].length){
+        v = &p->vmas[i];
+        break;
+      }
+    }
+
+    // 核心修复1：如果是写缺页(15)，必须检查 VMA 是否有写权限，否则会陷入无限缺页的死循环！
+    if(v && (r_scause() == 13 || (r_scause() == 15 && (v->prot & PROT_WRITE)))){
+      uint64 mem = (uint64)kalloc();
+      if(mem == 0) {
+        p->killed = 1;
+      } else {
+        memset((void*)mem, 0, PGSIZE);
+        
+        // 从文件中读取数据
+        begin_op();
+        ilock(v->f->ip);
+        readi(v->f->ip, 0, mem, v->offset + PGROUNDDOWN(va) - v->addr, PGSIZE);
+        iunlock(v->f->ip);
+        end_op();
+
+        // 核心修复2：手动添加 PTE_A 和 PTE_D 标志，彻底防范硬件不更新脏页的 bug！
+        int pte_flags = PTE_U | PTE_A | PTE_D;
+        if(v->prot & PROT_READ) pte_flags |= PTE_R;
+        if(v->prot & PROT_WRITE) pte_flags |= PTE_W;
+        if(v->prot & PROT_EXEC) pte_flags |= PTE_X;
+
+        // 映射物理页到页表
+        if(mappages(p->pagetable, PGROUNDDOWN(va), PGSIZE, mem, pte_flags) != 0){
+          kfree((void*)mem);
+          p->killed = 1;
+        }
+      }
+    } else {
+      // 越界访问或权限违规，杀掉进程
+      p->killed = 1;
+    }
+  }
+  else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);

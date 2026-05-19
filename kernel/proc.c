@@ -1,11 +1,17 @@
+
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
-#include "proc.h"
+#include "proc.h"     // <- 刚才清理过的 proc.h
 #include "defs.h"
-
+// --- 加上这三个底层依赖 ---
+#include "sleeplock.h" 
+#include "fs.h"
+#include "file.h"
+#include "fcntl.h"
+// ------------------------
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
@@ -124,7 +130,10 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
-
+  p->vma_sz = TRAPFRAME;
+  for(int i = 0; i < NVMA; i++) {
+    p->vmas[i].valid = 0;
+  }
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
     freeproc(p);
@@ -317,7 +326,13 @@ fork(void)
   acquire(&wait_lock);
   np->parent = p;
   release(&wait_lock);
-
+for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid){
+      np->vmas[i] = p->vmas[i];
+      filedup(np->vmas[i].f); // 记得增加文件引用计数
+    }
+  }
+  np->vma_sz = p->vma_sz;
   acquire(&np->lock);
   np->state = RUNNABLE;
   release(&np->lock);
@@ -362,6 +377,50 @@ exit(int status)
 
   begin_op();
   iput(p->cwd);
+  // kernel/proc.c : exit() 内部
+
+  // 清理进程的 VMA 映射
+  // 清理进程的 VMA 映射
+  // kernel/proc.c : exit() 内部清理 VMA 的代码块
+
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].valid){
+      // 写回共享映射的脏数据
+      if(p->vmas[i].flags & MAP_SHARED){
+        uint64 a = PGROUNDDOWN(p->vmas[i].addr);
+        uint64 last = PGROUNDDOWN(p->vmas[i].addr + p->vmas[i].length - 1);
+        
+        for(uint64 cur = a; cur <= last; cur += PGSIZE){
+          pte_t *pte = walk(p->pagetable, cur, 0);
+          if(pte != 0 && (*pte & PTE_V) && (*pte & PTE_D)){
+            uint64 file_offset = p->vmas[i].offset + (cur - p->vmas[i].addr);
+            int max = ((MAXOPBLOCKS-1-1-2) / 2) * BSIZE;
+            int j = 0;
+            
+            while(j < PGSIZE){
+              int n1 = PGSIZE - j;
+              if(n1 > max) n1 = max;
+              
+              begin_op();
+              ilock(p->vmas[i].f->ip);
+              writei(p->vmas[i].f->ip, 1, cur + j, file_offset + j, n1);
+              iunlock(p->vmas[i].f->ip);
+              end_op();
+              
+              j += n1;
+            }
+          }
+        }
+      }
+      
+      // 取消映射并关闭文件
+      uint64 a = PGROUNDDOWN(p->vmas[i].addr);
+      uint64 last = PGROUNDDOWN(p->vmas[i].addr + p->vmas[i].length - 1);
+      uvmunmap(p->pagetable, a, (last - a + PGSIZE)/PGSIZE, 1);
+      fileclose(p->vmas[i].f);
+      p->vmas[i].valid = 0;
+    }
+  }
   end_op();
   p->cwd = 0;
 
